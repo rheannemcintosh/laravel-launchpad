@@ -109,7 +109,7 @@ The starter kit's default routes:
 
 ## Local Development
 
-The app runs in Docker through Laravel Sail. Sail starts the app with PHP 8.4, Node and Composer, and a SQL Server 2022 container, so nothing beyond Docker needs installing.
+The app runs in Docker through Laravel Sail. Sail starts the app with PHP 8.4 (8.4.28 or newer), Node and Composer, and a SQL Server 2022 container, so nothing beyond Docker needs installing.
 
 ### Prerequisites
 
@@ -202,7 +202,9 @@ The scripts in `deploy/` are tested without Azure or GitHub. The tests in `tests
 
 These tests start many small processes, so they take about a minute of the full run.
 
-The PHP requirement in `composer.json` is the oldest PHP version the locked packages accept, which is `^8.4.1` and not just `^8.4`. Dependabot resolves updates against the lowest PHP version that requirement allows, so a requirement lower than what the locked packages need makes every Dependabot run for the PHP packages fail and no update is ever proposed. A test fails if the requirement falls behind. If it does, raise the requirement in `composer.json` to the version it names, refresh the lock file with `composer update --lock`, and commit both.
+The app needs PHP 8.4.28 or newer, which fixes the security flaws PHP announced on 19 November 2026. The production image and CI pin `8.4.28` instead of the floating `8.4` tag, so a cached older build cannot slip through, and the PHP requirement in `composer.json` is `^8.4.28`, so Composer refuses to install on anything older. The Sail image installs whatever 8.4 release `packages.sury.org` has when it is built, so run `./vendor/bin/sail build --no-cache` after a PHP security release. When PHP publishes a new security release, move all three to it.
+
+The PHP requirement in `composer.json` must also never be lower than the oldest PHP version the locked packages accept. Dependabot resolves updates against the lowest PHP version that requirement allows, so a requirement lower than what the locked packages need makes every Dependabot run for the PHP packages fail and no update is ever proposed. A test fails if the requirement falls behind. If it does, raise the requirement in `composer.json` to the version it names, refresh the lock file with `composer update --lock`, and commit both.
 
 ### Production Image
 
