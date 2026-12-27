@@ -12,6 +12,8 @@ use Symfony\Component\Process\ExecutableFinder;
  * network, GitHub or Azure is touched.
  */
 
+const BOOTSTRAP_JIRA_WORKFLOW = '.github/workflows/dependabot-jira.yml';
+
 function bootstrapWrite(string $path, string $contents, bool $executable = true): void
 {
     File::ensureDirectoryExists(dirname($path));
@@ -43,6 +45,9 @@ beforeEach(function () {
     // on which icon an app made from the template has chosen.
     File::put("{$this->work}/resources/js/components/AppLogoIcon.vue", "<script setup lang=\"ts\">\nimport { Rocket } from '@lucide/vue';\n</script>\n\n<template>\n    <Rocket :class=\"className\" v-bind=\"\$attrs\" />\n</template>\n");
     File::put("{$this->work}/.env.example", "APP_NAME=\"My App\"\nAPP_TAGLINE=\"A short line about what your app does.\"\nAPP_ENV=local\n");
+
+    // The settings of the Jira workflow as the template has them, for the same reason.
+    bootstrapWrite("{$this->work}/".BOOTSTRAP_JIRA_WORKFLOW, "env:\n  JIRA_PROJECT: LL\n  JIRA_SITE_URL: https://template.atlassian.net\n", false);
 
     // The scripts bootstrap runs are replaced by ones that record how they were run.
     bootstrapWrite("{$this->work}/deploy/azure-provision.sh", <<<'SH'
@@ -87,10 +92,15 @@ beforeEach(function () {
             case "$1" in
               --name) name="$2" ;;
               --tagline) tagline="$2" ;;
+              --jira-key) key="$2" ;;
+              --jira-site) site="$2" ;;
             esac
             shift 2
           done
           printf 'APP_NAME="%s"\nAPP_TAGLINE="%s"\nAPP_ENV=local\n' "$name" "$tagline" > .env.example
+          if [ -n "$key" ]; then
+            printf 'env:\n  JIRA_PROJECT: %s\n  JIRA_SITE_URL: %s\n' "$key" "$site" > .github/workflows/dependabot-jira.yml
+          fi
         fi
         SH);
     bootstrapWrite("{$this->bin}/az", <<<'SH'
@@ -193,7 +203,8 @@ function bootstrapPosition(object $test, string $prefix): int|false
     return false;
 }
 
-$full = ['--name', 'Acme Tracker', '--tagline', 'Track everything.', '--icon', 'brain'];
+$full = ['--name', 'Acme Tracker', '--tagline', 'Track everything.', '--icon', 'brain', '--jira-key', 'ACME', '--jira-site', 'https://acme.atlassian.net'];
+$jira = ['--jira-key', 'ACME', '--jira-site', 'https://acme.atlassian.net'];
 $password = ['SQL_ADMIN_PASSWORD' => 'S3cret!pw'];
 
 test('a full run sets the branding, builds the image, sets everything up in order and prints the address', function () use ($full, $password) {
@@ -213,13 +224,66 @@ test('the name, tagline and icon are given to the branding command and committed
     bootstrapRun($this, $full, $password);
 
     expect(bootstrapCalled($this, 'npm run brand'))
-        ->toBe(['npm run brand -- --name Acme Tracker --tagline Track everything. --icon brain --package acme/acme-tracker']);
+        ->toBe(['npm run brand -- --name Acme Tracker --tagline Track everything. --icon brain --package acme/acme-tracker --jira-key ACME --jira-site https://acme.atlassian.net']);
 
     $commit = Process::path($this->work)->run('git log -1 --format=%s')->output();
 
     expect(trim($commit))->toBe('Set the app name, tagline and icon')
         ->and(File::get("{$this->work}/.env.example"))->toContain('APP_NAME="Acme Tracker"');
     expect(bootstrapCalled($this, 'git push'))->toBe(['git push origin main']);
+});
+
+test('the Jira space is set in the branding commit, which says so', function () use ($full, $password) {
+    bootstrapRun($this, $full, $password);
+
+    $commit = Process::path($this->work)->run('git show --format=%B HEAD')->output();
+
+    expect($commit)->toContain('at the ACME space on https://acme.atlassian.net.')
+        ->toContain('+  JIRA_PROJECT: ACME')
+        ->toContain('+  JIRA_SITE_URL: https://acme.atlassian.net');
+});
+
+test('an app that still has the template Jira key must be given its own', function () use ($password) {
+    $result = bootstrapRun($this, ['--yes'], $password);
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain('Give one with --jira-key')
+        ->and(bootstrapCalled($this, 'npm'))->toBe([])
+        ->and(bootstrapCalled($this, 'git push'))->toBe([]);
+});
+
+test('the Jira key and site an app already has are the defaults when it is set up again', function () use ($password) {
+    bootstrapWrite("{$this->work}/".BOOTSTRAP_JIRA_WORKFLOW, "env:\n  JIRA_PROJECT: OWN\n  JIRA_SITE_URL: https://own.atlassian.net\n", false);
+    Process::path($this->work)->run('git commit -q -am own')->throw();
+
+    $result = bootstrapRun($this, [], $password);
+
+    expect($result->successful())->toBeTrue($result->errorOutput())
+        ->and(bootstrapCalled($this, 'npm run brand')[0])->toEndWith('--jira-key OWN --jira-site https://own.atlassian.net');
+});
+
+test('a wrong Jira key stops the run before anything is changed', function (string $key) use ($password) {
+    $result = bootstrapRun($this, ['--jira-key', $key], $password);
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain("'{$key}' is not a Jira space key. Use 2 to 10 capital letters and numbers")
+        ->and(bootstrapCalled($this, 'npm'))->toBe([]);
+})->with(['acme', 'A', 'ABCDEFGHIJK', '1ACME', 'AC-ME']);
+
+test('an app that deleted the Jira workflow is not asked for a key', function () use ($jira, $password) {
+    Process::path($this->work)->run('git rm -q '.BOOTSTRAP_JIRA_WORKFLOW)->throw();
+    Process::path($this->work)->run('git commit -q -m "No Jira"')->throw();
+
+    $result = bootstrapRun($this, [], $password);
+
+    expect($result->successful())->toBeTrue($result->errorOutput())
+        ->and(bootstrapCalled($this, 'npm run brand')[0])->not->toContain('--jira');
+
+    // Asking for a space it has nowhere to set is a mistake worth saying.
+    $refused = bootstrapRun($this, $jira, $password);
+
+    expect($refused->failed())->toBeTrue()
+        ->and($refused->errorOutput())->toContain('Leave out --jira-key and --jira-site');
 });
 
 test('the secrets are passed to provisioning and the username defaults to the owner', function () use ($full, $password) {
@@ -235,23 +299,23 @@ test('a public image needs no token', function () use ($full, $password) {
     expect(bootstrapCalled($this, 'provision'))->toBe(['provision SQL=S3cret!pw USER= PAT= TITLE= TAGLINE=']);
 });
 
-test('without options it uses the repository name in title case, the current tagline and icon', function () use ($password) {
-    $result = bootstrapRun($this, [], $password);
+test('without options it uses the repository name in title case, the current tagline and icon', function () use ($jira, $password) {
+    $result = bootstrapRun($this, $jira, $password);
 
     expect($result->successful())->toBeTrue($result->errorOutput())
         ->and(bootstrapCalled($this, 'npm run brand'))->toBe([
-            'npm run brand -- --name Acme Tracker --tagline A short line about what your app does. --icon rocket --package acme/acme-tracker',
+            'npm run brand -- --name Acme Tracker --tagline A short line about what your app does. --icon rocket --package acme/acme-tracker --jira-key ACME --jira-site https://acme.atlassian.net',
         ]);
 });
 
-test('the name in .env.example is the default when it has been set already', function () use ($password) {
+test('the name in .env.example is the default when it has been set already', function () use ($jira, $password) {
     File::put("{$this->work}/.env.example", "APP_NAME=\"Already Named\"\nAPP_TAGLINE=\"Already tagged.\"\n");
     Process::path($this->work)->run('git commit -q -am named')->throw();
 
-    bootstrapRun($this, [], $password);
+    bootstrapRun($this, $jira, $password);
 
     expect(bootstrapCalled($this, 'npm run brand'))
-        ->toBe(['npm run brand -- --name Already Named --tagline Already tagged. --icon rocket --package acme/acme-tracker']);
+        ->toBe(['npm run brand -- --name Already Named --tagline Already tagged. --icon rocket --package acme/acme-tracker --jira-key ACME --jira-site https://acme.atlassian.net']);
 });
 
 test('a stray APP_TITLE or APP_TAGLINE setting cannot override the name that was set', function () use ($full, $password) {
@@ -266,7 +330,7 @@ test('the Composer package name is the owner and repository in lowercase', funct
     bootstrapRun($this, $full, $password);
 
     expect(bootstrapCalled($this, 'npm run brand'))
-        ->toBe(['npm run brand -- --name Acme Tracker --tagline Track everything. --icon brain --package acme-corp/acme-tracker']);
+        ->toBe(['npm run brand -- --name Acme Tracker --tagline Track everything. --icon brain --package acme-corp/acme-tracker --jira-key ACME --jira-site https://acme.atlassian.net']);
 });
 
 test('dependencies are installed first when there are none', function () use ($full, $password) {
@@ -278,12 +342,13 @@ test('dependencies are installed first when there are none', function () use ($f
         ->and(bootstrapPosition($this, 'npm ci'))->toBeLessThan(bootstrapPosition($this, 'npm run brand'));
 });
 
-test('nothing is committed when the branding changes nothing', function () use ($password) {
+test('nothing is committed when the branding changes nothing', function () use ($jira, $password) {
     // The fake brand command writes exactly what is already there.
     File::put("{$this->work}/.env.example", "APP_NAME=\"Acme Tracker\"\nAPP_TAGLINE=\"Track everything.\"\nAPP_ENV=local\n");
+    bootstrapWrite("{$this->work}/".BOOTSTRAP_JIRA_WORKFLOW, "env:\n  JIRA_PROJECT: ACME\n  JIRA_SITE_URL: https://acme.atlassian.net\n", false);
     Process::path($this->work)->run('git commit -q -am same')->throw();
 
-    $result = bootstrapRun($this, ['--name', 'Acme Tracker', '--tagline', 'Track everything.', '--icon', 'rocket'], $password);
+    $result = bootstrapRun($this, ['--name', 'Acme Tracker', '--tagline', 'Track everything.', '--icon', 'rocket', ...$jira], $password);
 
     expect($result->output())->toContain('Nothing changed')
         ->and(bootstrapCalled($this, 'git push'))->toBe([]);

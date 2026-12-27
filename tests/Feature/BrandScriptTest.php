@@ -3,11 +3,14 @@
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 use Symfony\Component\Process\ExecutableFinder;
+use Symfony\Component\Yaml\Yaml;
 
 /*
  * `npm run brand` gives a new app its own name, tagline and icon. These tests run
  * the real script against a scratch copy of the files it edits, never the app's own.
  */
+
+const BRAND_JIRA_WORKFLOW = '.github/workflows/dependabot-jira.yml';
 
 const BRAND_FILES = [
     '.env.example',
@@ -18,6 +21,7 @@ const BRAND_FILES = [
     'composer.json',
     'composer.lock',
     'README.md',
+    BRAND_JIRA_WORKFLOW,
 ];
 
 // The icon files these tests start from, written here instead of copied, so they do not
@@ -158,7 +162,7 @@ test('running it with nothing to set stops with the usage', function () {
     $result = runBrand($this->root, []);
 
     expect($result->failed())->toBeTrue()
-        ->and($result->errorOutput())->toContain('Give at least one of --name, --tagline, --icon or --package')
+        ->and($result->errorOutput())->toContain('Give at least one of --name, --tagline, --icon, --package, --jira-key or --jira-site')
         ->and($result->errorOutput())->toContain('Usage:')
         ->and(brandSnapshot($this->root))->toBe($before);
 });
@@ -392,7 +396,7 @@ test('without --package, composer.json, composer.lock and the README are never t
     runBrand($this->root, ['--name', 'Acme Tracker', '--tagline', 'Track.', '--icon', 'brain']);
     $after = brandSnapshot($this->root);
 
-    foreach (['composer.json', 'composer.lock', 'README.md'] as $file) {
+    foreach (['composer.json', 'composer.lock', 'README.md', BRAND_JIRA_WORKFLOW] as $file) {
         expect($after[$file])->toBe($before[$file]);
     }
 });
@@ -476,4 +480,90 @@ test('an unknown icon stops everything, including the package rename', function 
 
     expect($result->failed())->toBeTrue()
         ->and(brandSnapshot($this->root))->toBe($before);
+});
+
+// ---------------------------------------------------------------------------
+// --jira-key and --jira-site: where the dependabot-jira workflow files its work items
+
+test('the Jira key and site are set in the workflow and nothing else in it changes', function () {
+    $before = File::get("{$this->root}/".BRAND_JIRA_WORKFLOW);
+
+    $result = runBrand($this->root, ['--jira-key', 'BRAND7', '--jira-site', 'https://brand-test.atlassian.net/']);
+    $after = File::get("{$this->root}/".BRAND_JIRA_WORKFLOW);
+    $env = Yaml::parse($after)['env'];
+
+    expect($result->successful())->toBeTrue($result->errorOutput())
+        ->and($env['JIRA_PROJECT'])->toBe('BRAND7')
+        ->and($env['JIRA_SITE_URL'])->toBe('https://brand-test.atlassian.net');
+
+    $changed = array_diff_assoc(explode("\n", $after), explode("\n", $before));
+
+    expect(array_values($changed))->toBe(['  JIRA_PROJECT: BRAND7', '  JIRA_SITE_URL: https://brand-test.atlassian.net']);
+});
+
+test('running it again with the same Jira key and site changes nothing', function () {
+    $arguments = ['--jira-key', 'ACME', '--jira-site', 'https://acme.atlassian.net'];
+
+    runBrand($this->root, $arguments);
+    $before = brandSnapshot($this->root);
+
+    $second = runBrand($this->root, $arguments);
+
+    expect($second->successful())->toBeTrue($second->errorOutput())
+        ->and($second->output())->not->toContain('Updated')
+        ->and(brandSnapshot($this->root))->toBe($before);
+});
+
+test('a Jira key in the wrong form is refused before anything is changed', function (string $key) {
+    $before = brandSnapshot($this->root);
+
+    $result = runBrand($this->root, ['--name', 'Acme Tracker', "--jira-key={$key}"]);
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain('is not a Jira space key. Use 2 to 10 capital letters and numbers, starting with a letter')
+        ->and(brandSnapshot($this->root))->toBe($before);
+})->with([
+    'empty' => [''],
+    'small letters' => ['acme'],
+    'one letter' => ['A'],
+    'eleven letters' => ['ABCDEFGHIJK'],
+    'a leading number' => ['1ACME'],
+    'a hyphen' => ['AC-ME'],
+    'a second line' => ["ACME\nX: Y"],
+]);
+
+test('the shortest and longest Jira keys are accepted', function (string $key) {
+    $result = runBrand($this->root, ['--jira-key', $key]);
+
+    expect($result->successful())->toBeTrue($result->errorOutput())
+        ->and(File::get("{$this->root}/".BRAND_JIRA_WORKFLOW))->toContain("  JIRA_PROJECT: {$key}\n");
+})->with(['AB', 'A1', 'ABCDEFGHI9']);
+
+test('a Jira site that would not open a work item is refused before anything is changed', function (string $site, string $expected) {
+    $before = brandSnapshot($this->root);
+
+    $result = runBrand($this->root, ['--jira-key', 'ACME', "--jira-site={$site}"]);
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain($expected)
+        ->and(brandSnapshot($this->root))->toBe($before);
+})->with([
+    'no https' => ['acme.atlassian.net', 'is not the address of a Jira site'],
+    'a page on the site' => ['https://acme.atlassian.net/browse', 'is not the address of a Jira site'],
+    'the API gateway' => ['https://api.atlassian.com', 'only answers API calls'],
+]);
+
+test('a workflow without the Jira settings, or no workflow, stops it with nothing changed', function () {
+    File::put("{$this->root}/".BRAND_JIRA_WORKFLOW, "env:\n  JIRA_PROJECT: OLD\n");
+    $before = brandSnapshot($this->root);
+
+    $result = runBrand($this->root, ['--jira-key', 'ACME', '--jira-site', 'https://acme.atlassian.net']);
+
+    expect($result->failed())->toBeTrue()
+        ->and($result->errorOutput())->toContain('has no JIRA_SITE_URL setting')
+        ->and(brandSnapshot($this->root))->toBe($before);
+
+    File::delete("{$this->root}/".BRAND_JIRA_WORKFLOW);
+
+    expect(runBrand($this->root, ['--jira-key', 'ACME'])->errorOutput())->toContain('dependabot-jira.yml was not found');
 });

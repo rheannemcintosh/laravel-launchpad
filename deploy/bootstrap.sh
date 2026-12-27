@@ -6,7 +6,8 @@
 # is done by hand:
 #
 #   1. Branding         npm run brand, which also gives the app its own Composer
-#                       package name and README title, then commits and pushes it
+#                       package name and README title, and points the dependabot-jira
+#                       workflow at its Jira space, then commits and pushes it
 #   2. First image      starts the deploy workflow and waits for it to push the
 #                       image (it finishes green, skipping its Azure steps with a notice
 #                       until the deploy sign-in exists)
@@ -19,12 +20,18 @@
 # Usage, from the main branch of a clone with nothing uncommitted:
 #
 #   ./deploy/bootstrap.sh [--name "Acme Tracker"] [--tagline "Track everything."]
-#                         [--icon brain] [--yes]
+#                         [--icon brain] [--jira-key ACME]
+#                         [--jira-site https://example.atlassian.net] [--yes]
 #
 # --name, --tagline and --icon are asked for when they are not given and the
 # terminal is interactive, and otherwise default to what .env.example has now (the
 # repository name in title case, for the name). --yes skips the final "go ahead?"
 # question. The icon is a Lucide name from https://lucide.dev/icons.
+#
+# --jira-key and --jira-site say which Jira space the dependabot-jira workflow creates
+# its work items in. They work the same way, and default to what the workflow has now,
+# except that the key has no default while it is still the template's: give the app's
+# own, or the run stops. Neither is asked for if the workflow has been deleted.
 #
 # Prerequisites:
 #   - git, node 18.3 or newer, npm, the gh CLI 2.25 or newer (gh auth login) and the
@@ -71,6 +78,11 @@ MIN_NODE="18.3.0"
 MIN_GH="2.25.0"
 MIN_AZ="2.79.0"
 
+# The workflow that files Dependabot's updates in Jira, and the space key it has in the
+# template, which a new app must not keep.
+JIRA_WORKFLOW=".github/workflows/dependabot-jira.yml"
+TEMPLATE_JIRA_KEY="LL"
+
 POLL_SECONDS="${POLL_SECONDS:-15}"
 WAIT_MINUTES="${WAIT_MINUTES:-30}"
 CURRENT_STEP=""
@@ -102,19 +114,25 @@ usage() {
 NAME=""
 TAGLINE=""
 ICON=""
+JIRA_KEY=""
+JIRA_SITE=""
 ASSUME_YES=false
 HAVE_NAME=false
 HAVE_TAGLINE=false
 HAVE_ICON=false
+HAVE_JIRA_KEY=false
+HAVE_JIRA_SITE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --name | --tagline | --icon)
+    --name | --tagline | --icon | --jira-key | --jira-site)
       [[ $# -ge 2 ]] || fail "$1 needs a value."
       case "$1" in
         --name) NAME="$2"; HAVE_NAME=true ;;
         --tagline) TAGLINE="$2"; HAVE_TAGLINE=true ;;
         --icon) ICON="$2"; HAVE_ICON=true ;;
+        --jira-key) JIRA_KEY="$2"; HAVE_JIRA_KEY=true ;;
+        --jira-site) JIRA_SITE="$2"; HAVE_JIRA_SITE=true ;;
       esac
       shift 2
       ;;
@@ -211,6 +229,18 @@ default_name="$APP_TITLE"
 default_tagline="$APP_TAGLINE"
 default_icon="$(sed -n "s/^import { \\([A-Za-z0-9]*\\) } from '@lucide\\/vue';.*/\\1/p" resources/js/components/AppLogoIcon.vue 2>/dev/null | head -1 | sed -E 's/([a-z0-9])([A-Z])/\1-\2/g' | tr '[:upper:]' '[:lower:]')"
 default_icon="${default_icon:-rocket}"
+USE_JIRA=false
+default_jira_key=""
+default_jira_site=""
+if [[ -f "$JIRA_WORKFLOW" ]]; then
+  USE_JIRA=true
+  default_jira_key="$(sed -n 's/^  JIRA_PROJECT: *//p' "$JIRA_WORKFLOW" | head -1)"
+  default_jira_site="$(sed -n 's/^  JIRA_SITE_URL: *//p' "$JIRA_WORKFLOW" | head -1)"
+  # Offering the template's key would file the app's updates in the template's space.
+  [[ "$default_jira_key" != "$TEMPLATE_JIRA_KEY" ]] || default_jira_key=""
+elif [[ "$HAVE_JIRA_KEY" == true || "$HAVE_JIRA_SITE" == true ]]; then
+  fail "There is no $JIRA_WORKFLOW to set the Jira space in. Leave out --jira-key and --jira-site."
+fi
 # They are set with --name and --tagline, and the scripts below read them back from
 # .env.example, so a stray setting cannot override them.
 unset APP_TITLE APP_TAGLINE
@@ -223,6 +253,21 @@ say ""
 [[ "$HAVE_ICON" == true ]] || ICON="$(ask "Icon (a Lucide name, see lucide.dev/icons)" "$default_icon")"
 [[ -n "$NAME" ]] || fail "The app needs a name. Give one with --name."
 [[ -n "$TAGLINE" ]] || fail "The app needs a tagline. Give one with --tagline."
+
+# The same check as npm run brand, made here too so a wrong key stops the run before the
+# rest is asked for. In the C locale, because in others [A-Z] can match small letters.
+valid_jira_key() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Z][A-Z0-9]{1,9}$ ]]
+}
+
+if [[ "$USE_JIRA" == true ]]; then
+  [[ "$HAVE_JIRA_KEY" == true ]] || JIRA_KEY="$(ask "Key of the app's Jira space, such as ACME" "$default_jira_key")"
+  [[ -n "$JIRA_KEY" ]] || fail "The app needs its own Jira space key, so its Dependabot updates are not filed in the template's space. Give one with --jira-key."
+  valid_jira_key "$JIRA_KEY" || fail "'$JIRA_KEY' is not a Jira space key. Use 2 to 10 capital letters and numbers, starting with a letter, such as ACME."
+  [[ "$HAVE_JIRA_SITE" == true ]] || JIRA_SITE="$(ask "Jira site" "$default_jira_site")"
+  [[ -n "$JIRA_SITE" ]] || fail "The app needs the address of its Jira site. Give one with --jira-site."
+fi
 
 if [[ -z "${SQL_ADMIN_PASSWORD:-}" ]]; then
   SQL_ADMIN_PASSWORD="$(ask_secret "SQL admin password (a strong one)")"
@@ -242,6 +287,9 @@ say ""
 say "This will:"
 say "  1. Set the name to \"$NAME\", the tagline to \"$TAGLINE\" and the icon to $ICON, name the Composer"
 say "     package $PACKAGE and the README after the app, then commit and push."
+if [[ "$USE_JIRA" == true ]]; then
+  say "     Dependabot's updates will be filed in the $JIRA_KEY space on $JIRA_SITE."
+fi
 say "  2. Build the first image with the deploy workflow, unless the app already exists."
 say "  3. Create the Azure resources in $RESOURCE_GROUP."
 say "  4. Set up Microsoft sign-in for the app."
@@ -264,11 +312,17 @@ say "==> $CURRENT_STEP"
 if [[ ! -d node_modules ]]; then
   npm ci
 fi
-npm run brand -- --name "$NAME" --tagline "$TAGLINE" --icon "$ICON" --package "$PACKAGE"
+brand_options=(--name "$NAME" --tagline "$TAGLINE" --icon "$ICON" --package "$PACKAGE")
+jira_message=""
+if [[ "$USE_JIRA" == true ]]; then
+  brand_options+=(--jira-key "$JIRA_KEY" --jira-site "$JIRA_SITE")
+  jira_message=" Points the dependabot-jira workflow at the $JIRA_KEY space on $JIRA_SITE."
+fi
+npm run brand -- "${brand_options[@]}"
 if [[ -n "$(git status --porcelain)" ]]; then
   git add -A
   git commit -q -m "Set the app name, tagline and icon" \
-    -m "Sets the name to $NAME, the tagline, the icon, the Composer package name $PACKAGE and the README title, with npm run brand, before the first image is built so the app is published with them."
+    -m "Sets the name to $NAME, the tagline, the icon, the Composer package name $PACKAGE and the README title, with npm run brand, before the first image is built so the app is published with them.$jira_message"
   git push origin main
 else
   say "    Nothing changed, so nothing to commit."

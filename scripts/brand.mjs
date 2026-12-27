@@ -13,6 +13,9 @@
 // which the setup command (deploy/bootstrap.sh) does. Without it composer.json and the
 // README are never touched, so running this on the template itself changes neither.
 //
+// With --jira-key and --jira-site it points the dependabot-jira workflow at the app's own
+// Jira space, which the setup command also does.
+//
 // It uses only what is already installed: the Lucide package for the icon shapes, and
 // rsvg-convert (when it is on the PATH) for the favicon.ico and apple-touch-icon.png
 // picture files, which cannot be made without an image converter.
@@ -25,6 +28,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const usage = `Usage: npm run brand -- [--name "My App"] [--tagline "What it does"] [--icon rocket] [--package vendor/app]
+                        [--jira-key ACME] [--jira-site https://example.atlassian.net]
 
   --name      The app name, written to APP_NAME in .env and .env.example.
   --tagline   A short line about the app, written to APP_TAGLINE.
@@ -33,6 +37,10 @@ const usage = `Usage: npm run brand -- [--name "My App"] [--tagline "What it doe
   --package   A Composer package name such as acme/acme-tracker. Renames the package in
               composer.json, keeps composer.lock in step, and gives the README the --name
               as its title and the app's name in its example commands.
+  --jira-key  The key of the app's Jira space, such as ACME. The dependabot-jira workflow
+              creates its work items there.
+  --jira-site The address of the Jira site, such as https://example.atlassian.net, which
+              the workflow links to.
 
 At least one option is needed.`;
 
@@ -53,6 +61,8 @@ try {
             tagline: { type: 'string' },
             icon: { type: 'string' },
             package: { type: 'string' },
+            'jira-key': { type: 'string' },
+            'jira-site': { type: 'string' },
             // Where the files to change live. Only the tests need this.
             root: { type: 'string' },
             help: { type: 'boolean', short: 'h' },
@@ -68,9 +78,17 @@ if (options.help) {
     process.exit(0);
 }
 
-if (!options.name && !options.tagline && !options.icon && !options.package) {
+// Left out rather than empty, so an empty Jira value gets its own message below.
+if (
+    !options.name &&
+    !options.tagline &&
+    !options.icon &&
+    !options.package &&
+    options['jira-key'] === undefined &&
+    options['jira-site'] === undefined
+) {
     fail(
-        `Give at least one of --name, --tagline, --icon or --package.\n\n${usage}`,
+        `Give at least one of --name, --tagline, --icon, --package, --jira-key or --jira-site.\n\n${usage}`,
     );
 }
 
@@ -126,6 +144,44 @@ const packageName =
     options.package === undefined
         ? undefined
         : checkPackage(options.package.trim());
+
+function checkJiraKey(value) {
+    if (!/^[A-Z][A-Z0-9]{1,9}$/.test(value)) {
+        fail(
+            `"${value}" is not a Jira space key. Use 2 to 10 capital letters and numbers, starting with a letter, such as ACME.`,
+        );
+    }
+
+    return value;
+}
+
+// Only the site's address, without a path, because the workflow adds /browse/<key>.
+function checkJiraSite(value) {
+    const site = value.replace(/\/+$/, '');
+
+    if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(site)) {
+        fail(
+            `"${value}" is not the address of a Jira site. Use one like https://example.atlassian.net, with nothing after it.`,
+        );
+    }
+
+    if (site.toLowerCase() === 'https://api.atlassian.com') {
+        fail(
+            'https://api.atlassian.com only answers API calls, so it cannot open a work item. Use the site you open Jira at, such as https://example.atlassian.net.',
+        );
+    }
+
+    return site;
+}
+
+const jiraKey =
+    options['jira-key'] === undefined
+        ? undefined
+        : checkJiraKey(options['jira-key'].trim());
+const jiraSite =
+    options['jira-site'] === undefined
+        ? undefined
+        : checkJiraSite(options['jira-site'].trim());
 
 function findIcon(input) {
     // "HeartPulse" is accepted as well as "heart-pulse".
@@ -546,6 +602,36 @@ if (packageName !== undefined) {
 
         plan('README.md', lines.join('\n'));
     }
+}
+
+// ---------------------------------------------------------------------------
+// The Jira space the dependabot-jira workflow creates its work items in
+
+if (jiraKey !== undefined || jiraSite !== undefined) {
+    const workflowPath = '.github/workflows/dependabot-jira.yml';
+    let workflow = readRequired(workflowPath);
+
+    for (const [setting, value] of [
+        ['JIRA_PROJECT', jiraKey],
+        ['JIRA_SITE_URL', jiraSite],
+    ]) {
+        if (value === undefined) {
+            continue;
+        }
+
+        // The setting at the top of the workflow, which is the only place it is set.
+        const line = new RegExp(`^(  ${setting}:).*$`, 'm');
+
+        if (!line.test(workflow)) {
+            fail(
+                `${workflowPath} has no ${setting} setting this command can change, so nothing was changed.`,
+            );
+        }
+
+        workflow = workflow.replace(line, (_, lead) => `${lead} ${value}`);
+    }
+
+    plan(workflowPath, workflow);
 }
 
 // ---------------------------------------------------------------------------
