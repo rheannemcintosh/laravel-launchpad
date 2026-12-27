@@ -34,7 +34,7 @@ The scripts run on the older bash that ships with macOS as well as on Linux. Doc
     az login
     ```
 
-3. Run the bootstrap command from the `main` branch, with nothing uncommitted. It asks for the name, tagline and icon, a strong SQL admin password, and a token with `read:packages` if the image is private (leave that empty for a public image), then asks to go ahead:
+3. Run the bootstrap command from the `main` branch, with nothing uncommitted. It asks for the name, tagline and icon, the key of the app's Jira space and the Jira site, a strong SQL admin password, and a token with `read:packages` if the image is private (leave that empty for a public image), then asks to go ahead:
 
     ```bash
     ./deploy/bootstrap.sh
@@ -43,18 +43,18 @@ The scripts run on the older bash that ships with macOS as well as on Linux. Doc
     To skip the questions, give the values as options and settings, for example:
 
     ```bash
-    SQL_ADMIN_PASSWORD='choose-a-strong-password' ./deploy/bootstrap.sh --name "Acme Tracker" --tagline "Track everything." --icon brain --yes
+    SQL_ADMIN_PASSWORD='choose-a-strong-password' ./deploy/bootstrap.sh --name "Acme Tracker" --tagline "Track everything." --icon brain --jira-key ACME --jira-site https://example.atlassian.net --yes
     ```
 
 4. Open the address it prints, sign in with your Microsoft account, and register your account on the app's own register page, once.
 
-The name defaults to the repository name in title case, and the icon is a [Lucide](https://lucide.dev/icons) name such as `brain` or `heart-pulse`. Running the command again is safe, whether a step failed or you want to change a value: finished steps are skipped or repeated safely, and the first image is not built again once the app exists. Run `./deploy/bootstrap.sh --help` for the options.
+The name defaults to the repository name in title case, and the icon is a [Lucide](https://lucide.dev/icons) name such as `brain` or `heart-pulse`. The Jira key is 2 to 10 capital letters and numbers, starting with a letter, and has no default the first time, so the app can't keep the template's. If the app won't use Jira, delete `.github/workflows/dependabot-jira.yml` and commit that first, and the command doesn't ask. Running the command again is safe, whether a step failed or you want to change a value: finished steps are skipped or repeated safely, and the first image is not built again once the app exists. Run `./deploy/bootstrap.sh --help` for the options.
 
 ### What The Command Does
 
 It runs these steps in order, using the scripts described in the sections below, which still work on their own. Use them directly if you want to do any step by hand:
 
-1. Sets the name, tagline and icon, the Composer package name and the README title with `npm run brand`, then commits and pushes the result. It installs the dependencies first if there are none. See [Branding](#branding).
+1. Sets the name, tagline and icon, the Composer package name, the README title and the Jira space for [Dependabot's updates](#dependabot-in-jira) with `npm run brand`, then commits and pushes the result. It installs the dependencies first if there are none. See [Branding](#branding). The commit changes a workflow file, so if GitHub refuses the push because the sign-in has no `workflow` scope, run `gh auth refresh -s workflow`, then `git push origin main`, before running the command again.
 2. Runs the `deploy` workflow once so the image exists in `ghcr.io`, and waits for it to be pushed. The run finishes green: it builds and pushes the image, and skips the Azure steps with a notice, because the deploy sign-in is not set up yet. See [Deploy Workflow](#deploy-workflow).
 3. Provisions Azure with `deploy/azure-provision.sh`. The deployed app shows the name and tagline you set. See [Provisioning Azure](#provisioning-azure).
 4. Sets up Microsoft sign-in with `deploy/azure-easyauth-setup.sh`. Until then the app answers HTTP 403 to everyone. See [Signing In To The App (Easy Auth)](#signing-in-to-the-app-easy-auth).
@@ -67,7 +67,7 @@ It also gives the app its own Composer package name (the owner and repository, i
 
 A repository made from a template gets the files, and nothing else from this repository's settings:
 
-- **Secrets and variables:** there are none. The bootstrap command sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and `DEPLOY_ON_MERGE` (through the OIDC script). Until then a merge shows the `deploy` job as skipped, which is the intended behaviour.
+- **Secrets and variables:** there are none. The bootstrap command sets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and `DEPLOY_ON_MERGE` (through the OIDC script). Until then a merge shows the `deploy` job as skipped, which is the intended behaviour. The Dependabot secrets for Jira are yours to add. See [Dependabot in Jira](#dependabot-in-jira).
 - **Branch protection:** it is not copied, so the bootstrap command sets it. GitHub only offers it for private repositories on a paid plan (GitHub Pro or above). On a free account a private repository cannot require the `ci` check, so the command leaves deploying after a merge off and tells you. Either keep the repository public, upgrade and turn it on with `gh variable set DEPLOY_ON_MERGE --body true`, or keep releases manual and start the `deploy` workflow by hand.
 - **Dependabot:** the update configuration is copied, and GitHub runs its first check straight away, so pull requests start arriving on day one. Dependabot security alerts are off until you turn them on in the repository's security settings.
 - **Actions:** workflows run from the first push. The `tests` workflow should pass without changes.
@@ -269,14 +269,16 @@ npm run brand -- --name "Acme Tracker" --tagline "Track everything." --icon brai
 
 Each option is optional, but at least one is needed. It can be run again whenever you want to change them, and a run that changes nothing leaves the files as they were.
 
-| Option      | What it changes                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--name`    | `APP_NAME` in `.env` and `.env.example`. Shown on the home page, the dashboard, the sidebar, the sign-in pages, the browser tab and emails. It is read when the app runs, so it needs no rebuild.                                                                                                                                                                                                                                                                                   |
-| `--tagline` | `APP_TAGLINE` in `.env` and `.env.example`, shown on the home page and the dashboard. Also read when the app runs.                                                                                                                                                                                                                                                                                                                                                                  |
-| `--package` | A Composer package name such as `acme/acme-tracker`. Renames the package in `composer.json` (only that line), brings the fingerprint in `composer.lock` in step so Composer does not report an out-of-date lock file, makes the README's title the `--name`, and puts the package's repository name in the README's example commands (inside code blocks only). The setup command passes it for you. Without it, `composer.json`, `composer.lock` and the README are never touched. |
-| `--icon`    | A [Lucide](https://lucide.dev/icons) icon name such as `brain` or `heart-pulse`. It swaps the icon in `resources/js/components/AppLogoIcon.vue` and rebuilds `public/favicon.svg` from the same shapes. Rebuild the front end to see it.                                                                                                                                                                                                                                            |
+| Option        | What it changes                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--name`      | `APP_NAME` in `.env` and `.env.example`. Shown on the home page, the dashboard, the sidebar, the sign-in pages, the browser tab and emails. It is read when the app runs, so it needs no rebuild.                                                                                                                                                                                                                                                                                   |
+| `--tagline`   | `APP_TAGLINE` in `.env` and `.env.example`, shown on the home page and the dashboard. Also read when the app runs.                                                                                                                                                                                                                                                                                                                                                                  |
+| `--package`   | A Composer package name such as `acme/acme-tracker`. Renames the package in `composer.json` (only that line), brings the fingerprint in `composer.lock` in step so Composer does not report an out-of-date lock file, makes the README's title the `--name`, and puts the package's repository name in the README's example commands (inside code blocks only). The setup command passes it for you. Without it, `composer.json`, `composer.lock` and the README are never touched. |
+| `--icon`      | A [Lucide](https://lucide.dev/icons) icon name such as `brain` or `heart-pulse`. It swaps the icon in `resources/js/components/AppLogoIcon.vue` and rebuilds `public/favicon.svg` from the same shapes. Rebuild the front end to see it.                                                                                                                                                                                                                                            |
+| `--jira-key`  | The key of the app's Jira space, such as `ACME`, written to `JIRA_PROJECT` in `.github/workflows/dependabot-jira.yml`. See [Dependabot in Jira](#dependabot-in-jira). The setup command passes it for you.                                                                                                                                                                                                                                                                          |
+| `--jira-site` | The address of the Jira site, such as `https://example.atlassian.net`, written to `JIRA_SITE_URL` in the same workflow. The setup command passes it for you.                                                                                                                                                                                                                                                                                                                        |
 
-Nothing is written unless every value is valid. An unknown icon name, or a name or tagline containing a double quote, backslash or dollar sign (which would break the `.env` file), stops it with a message and changes nothing. The name and tagline can also be set by hand in `.env`.
+Nothing is written unless every value is valid. An unknown icon name, a Jira key or site in the wrong form, or a name or tagline containing a double quote, backslash or dollar sign (which would break the `.env` file), stops it with a message and changes nothing. The name and tagline can also be set by hand in `.env`.
 
 `public/favicon.ico` and `public/apple-touch-icon.png` are pictures, which need an image converter. They are rebuilt when `rsvg-convert` is installed (`brew install librsvg`, or `apt install librsvg2-bin`) and left as they were otherwise, with a note. They are only used by old browsers and the iOS home screen. `.env.example` holds placeholders (`My App` and a generic tagline) until you run the command.
 
@@ -322,15 +324,23 @@ The `dependabot-jira` workflow creates a Dependency Update work item in Jira for
 - **Labels:** `dependabot_` followed by each of the pull request's language labels, such as `dependabot_php`.
 - **Parent:** that year's `Dependabot Updates for YYYY` epic, found in Jira by name.
 
-The workflow then renames the pull request to `<key> | <summary>`, which links it to the work item in Jira, and labels it with the epic as `<epic key> | <epic summary>`, creating the label the first time a new year's epic is used. If there's no epic for the year yet, the work item is created without one, the pull request gets no epic label, and the run finishes with a notice. It only runs when the pull request is opened, so a rebase never creates a second work item. The Jira project key and the Updates field's ID are set at the top of the workflow, so change `JIRA_PROJECT` when you make a new app from this template.
+The workflow then renames the pull request to `<key> | <summary>`, which links it to the work item in Jira, and labels it with the epic as `<epic key> | <epic summary>`, creating the label the first time a new year's epic is used. If there's no epic for the year yet, the work item is created without one, the pull request gets no epic label, and the run finishes with a notice. It only runs when the pull request is opened, so a rebase never creates a second work item.
 
-The workflow needs these secrets. Workflows that Dependabot starts can't read Actions secrets, so add them under Settings, Secrets and variables, Dependabot. Until they are set, the workflow skips with a notice:
+Three settings at the top of the workflow describe your Jira. The [setup command](#setting-up-a-new-app) asks for the key and the site and sets them, and `npm run brand -- --jira-key ACME --jira-site https://example.atlassian.net` changes them later:
 
-| Secret           | Description                                                                                   |
-| ---------------- | --------------------------------------------------------------------------------------------- |
-| `JIRA_BASE_URL`  | The Jira site, such as `https://example.atlassian.net`.                                       |
-| `JIRA_EMAIL`     | The email address of the Atlassian account that creates the work items.                       |
-| `JIRA_API_TOKEN` | An [API token](https://id.atlassian.com/manage-profile/security/api-tokens) for that account. |
+- **`JIRA_PROJECT`:** the key of the app's Jira space.
+- **`JIRA_SITE_URL`:** the Jira site, only used for the link to the new work item in the run's summary.
+- **`JIRA_UPDATES_FIELD`:** the ID of the Updates field. Setup leaves it as it is, so change it by hand if your Jira site has a different one.
+
+The workflow also needs these secrets, which setup doesn't add, so the API token never passes through a script. Workflows that Dependabot starts can't read Actions secrets, so add them under Settings, Secrets and variables, Dependabot. Until they are set, the workflow skips with a notice:
+
+| Secret           | Description                                                                                                                                                                                                                 |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `JIRA_BASE_URL`  | Where the workflow sends its Jira API calls. With a scoped API token, the gateway address `https://api.atlassian.com/ex/jira/<cloud id>`. With a classic API token, the Jira site, such as `https://example.atlassian.net`. |
+| `JIRA_EMAIL`     | The email address of the Atlassian account that creates the work items.                                                                                                                                                     |
+| `JIRA_API_TOKEN` | An [API token](https://id.atlassian.com/manage-profile/security/api-tokens) for that account.                                                                                                                               |
+
+A scoped API token is safer, because it can only read and create Jira work items. Create one with **Create API token with scopes**, choose Jira, and give it `read:jira-work` and `write:jira-work`. A scoped token only works through the gateway address, which needs the site's cloud ID: open `https://<your site>.atlassian.net/_edge/tenant_info` and copy `cloudId`.
 
 ## Deployment
 

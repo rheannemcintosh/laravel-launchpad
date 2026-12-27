@@ -25,9 +25,15 @@ permissions:
   issues: write # create the year's epic label if it doesn't exist yet
 
 env:
+  # The setup command (deploy/bootstrap.sh) sets this and JIRA_SITE_URL to the new app's,
+  # with `npm run brand`.
   JIRA_PROJECT: LL
   # The Dependency Update type's Updates field.
   JIRA_UPDATES_FIELD: customfield_10156
+  # Where people open work items in a browser, for the link in the run's summary. The
+  # JIRA_BASE_URL secret can't be used for it: with a scoped API token it's the
+  # api.atlassian.com address, which only answers API calls.
+  JIRA_SITE_URL: https://rheanne-mcintosh.atlassian.net
 
 jobs:
   jira:
@@ -199,7 +205,7 @@ jobs:
 
           echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "summary=$summary" >> "$GITHUB_OUTPUT"
-          echo "Created [$key](${JIRA_BASE_URL%/}/browse/$key): $summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "Created [$key](${JIRA_SITE_URL%/}/browse/$key): $summary" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rename the pull request
         if: steps.create.outputs.key != ''
