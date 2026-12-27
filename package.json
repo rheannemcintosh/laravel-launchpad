@@ -36,9 +36,9 @@
         "@vitejs/plugin-vue": "^6.0.11",
         "concurrently": "^10.0.7",
         "typescript": "^6.0.3",
-        "vite": "npm:@voidzero-dev/vite-plus-core@1.1.0",
-        "vite-plus": "1.1.0",
-        "vue-tsc": "^3.3.14"
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
+        "vite-plus": "1.11.1",
+        "vue-tsc": "^3.4.1"
     },
     "optionalDependencies": {
         "@laravel/multiplex": "^0.4.5",
@@ -50,6 +50,6 @@
         "lightningcss-win32-x64-msvc": "^1.29.1"
     },
     "overrides": {
-        "vite": "npm:@voidzero-dev/vite-plus-core@1.1.0"
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001"
     }
 }
