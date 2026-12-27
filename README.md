@@ -286,23 +286,29 @@ The font is Instrument Sans, installed from the `@fontsource/instrument-sans` pa
 
 ### Updating Vite+
 
-`vite-plus` builds, lints and formats the app. It carries its own copy of Vite, `vite-plus-core`, and needs exactly the same version of it, so `package.json` points `vite` at that copy: once under `devDependencies` and once under `overrides`. The versions in those three lines must always match. Dependabot can change only one of them, which fails the build, so it is told to skip `vite-plus` and `vite`, and you update them by hand when you want a new version:
+`vite-plus` builds, lints and formats the app. It carries its own copy of Vite, `vite-plus-core`, and each release needs one exact version of it, so `package.json` points `vite` at that version: once under `devDependencies` and once under `overrides`. The two packages are numbered differently (`vite-plus` `1.11.1` needs `vite-plus-core` `8.4.4001`), so look up which core version goes with a release instead of using the same number. Dependabot can't change them together, which fails the build, so it is told to skip `vite-plus` and `vite`, and you update them by hand when you want a new version:
 
-1. In `package.json`, set `vite-plus` and both `npm:@voidzero-dev/vite-plus-core@` aliases to the new version.
+1. Find the core version that the new `vite-plus` needs, using the version you are moving to:
 
-2. Install. The flag is needed because `vite-plus` lists optional test packages that npm otherwise reports as a conflict:
+    ```bash
+    npm view vite-plus@1.11.1 dependencies.vite
+    ```
+
+2. In `package.json`, set `vite-plus` to the new version, and both `vite` lines to what that command printed.
+
+3. Install. The flag is needed because `vite-plus` lists optional test packages that npm otherwise reports as a conflict:
 
     ```bash
     npm install --legacy-peer-deps
     ```
 
-3. Check that the build and the checks still pass:
+4. Check that the build and the checks still pass:
 
     ```bash
     npm run build && npm run check && npm run types:check
     ```
 
-If the build stops with "Expected @voidzero-dev/vite-plus-core@X, but found @voidzero-dev/vite-plus-core@Y", one of the three lines is out of step. TypeScript is held at version 6, and Dependabot skips major TypeScript updates, because version 7 fails the front end build.
+If the build stops with "Expected @voidzero-dev/vite-plus-core@X, but found @voidzero-dev/vite-plus-core@Y", one of the two `vite` lines isn't on the core version that `vite-plus` needs. TypeScript is held at version 6, and Dependabot skips major TypeScript updates, because version 7 fails the front end build.
 
 ### Dependabot
 

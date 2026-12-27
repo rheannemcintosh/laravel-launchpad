@@ -48,3 +48,15 @@ test('vite-plus and its vite alias are left to be updated by hand, and TypeScrip
     expect($ignored->pluck('dependency-name')->all())->toContain('vite-plus', 'vite', 'typescript')
         ->and($ignored->firstWhere('dependency-name', 'typescript')['update-types'])->toBe(['version-update:semver-major']);
 });
+
+test('both vite lines in package.json are on the core version that vite-plus asks for', function () {
+    $package = json_decode(File::get(base_path('package.json')), true);
+    $lock = json_decode(File::get(base_path('package-lock.json')), true);
+
+    // The two packages are numbered differently, so the right version comes from vite-plus itself.
+    $needed = $lock['packages']['node_modules/vite-plus']['dependencies']['vite'];
+
+    expect($package['devDependencies']['vite'])->toBe($needed)
+        ->and($package['overrides']['vite'])->toBe($needed)
+        ->and($package['devDependencies']['vite-plus'])->toBe($lock['packages']['node_modules/vite-plus']['version']);
+});
