@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Settings;
 
+use App\Models\Passkey;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
@@ -78,6 +79,36 @@ class SecurityTest extends TestCase
             );
     }
 
+    public function test_a_user_can_remove_their_own_passkey()
+    {
+        $this->skipUnlessFortifyHas(Features::passkeys());
+
+        $user = User::factory()->create();
+        $passkey = $this->passkeyFor($user);
+
+        $this->actingAs($user)
+            ->withSession(['auth.password_confirmed_at' => time()])
+            ->from(route('security.edit'))
+            ->delete(route('passkey.destroy', $passkey))
+            ->assertRedirect(route('security.edit'));
+
+        $this->assertModelMissing($passkey);
+    }
+
+    public function test_a_user_cannot_remove_another_users_passkey()
+    {
+        $this->skipUnlessFortifyHas(Features::passkeys());
+
+        $passkey = $this->passkeyFor(User::factory()->create());
+
+        $this->actingAs(User::factory()->create())
+            ->withSession(['auth.password_confirmed_at' => time()])
+            ->delete(route('passkey.destroy', $passkey))
+            ->assertForbidden();
+
+        $this->assertModelExists($passkey);
+    }
+
     public function test_password_can_be_updated()
     {
         $user = User::factory()->create();
@@ -114,5 +145,14 @@ class SecurityTest extends TestCase
         $response
             ->assertSessionHasErrors('current_password')
             ->assertRedirect(route('security.edit'));
+    }
+
+    private function passkeyFor(User $user): Passkey
+    {
+        return $user->passkeys()->create([
+            'name' => 'Laptop',
+            'credential_id' => 'laptop',
+            'credential' => [],
+        ]);
     }
 }
